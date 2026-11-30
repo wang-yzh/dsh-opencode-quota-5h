@@ -30,11 +30,9 @@ const REQUEST_TIMEOUT_MS = 12_000;
 const ROUTE_PATH = "/opencode-quota/stats";
 const CREDENTIAL_REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PERIOD_KEYS = ["rolling", "weekly", "monthly"];
-// 套餐节奏：5 小时 / 每周窗口固定长度，每月按 resetsAt 倒推一个 UTC 日历月。
-const ROLLING_WINDOW_MS = 5 * 60 * 60 * 1000;
-const WEEKLY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-const OVERSHOOT_WARN_PP = 5;
-const ROLLING_CAP_WARN_PERCENT = 90;
+// 月度是唯一标准：月度时间应到 T 同时作为三个窗口的刻度；5 小时 / 每周
+// 不再按各自窗口时间算应到，只把 T 当作各自额度的月度标准。
+const DAILY_MS = 86_400_000;
 const STALE_AFTER_MS = 60 * 1000;
 
 function resolveConfig(raw, warn) {
@@ -168,80 +166,90 @@ function subtractMonthUtc(ms) {
   );
 }
 
-function windowStartMs(key, endMs) {
-  if (key === "monthly") return subtractMonthUtc(endMs);
-  return endMs - (key === "weekly" ? WEEKLY_WINDOW_MS : ROLLING_WINDOW_MS);
-}
-
-/**
- * 单个窗口的「应到」位置。resetsAt 不可用、窗口长度非法或已过期时返回
- * null：宁可让这一行不显示目标，也不拿旧窗口的 100% 去误导颜色。
- */
-function computeWindowPace(key, period, nowMs) {
+/** 月度时间应到；返回目标百分比、周期天数与剩余天数。 */
+function monthlyTargetAt(period, nowMs) {
   if (!period || typeof period.percent !== "number" || !Number.isFinite(period.percent)) {
     return null;
   }
   const endMs = typeof period.resetsAt === "string" ? Date.parse(period.resetsAt) : NaN;
   if (!Number.isFinite(endMs)) return null;
-  const startMs = windowStartMs(key, endMs);
+  if (nowMs > endMs + STALE_AFTER_MS) return null;
+  const startMs = subtractMonthUtc(endMs);
   const durationMs = endMs - startMs;
   if (!(durationMs > 0)) return null;
-  if (nowMs > endMs + STALE_AFTER_MS) return null;
-
   const elapsedMs = Math.min(durationMs, Math.max(0, nowMs - startMs));
   const targetPercent = (elapsedMs / durationMs) * 100;
-  const deltaPercent = period.percent - targetPercent;
-  let state;
-  if (period.percent >= 100) state = "over";
-  else if (deltaPercent <= 0) state = "under";
-  else if (deltaPercent < OVERSHOOT_WARN_PP) state = "near";
-  else state = "over";
-
-  return {
-    targetPercent,
-    dailyPercent: key === "rolling" ? null : 100 / (durationMs / 86_400_000),
-    deltaPercent,
-    state,
-    unlimited: false,
-  };
+  const durationDays = durationMs / DAILY_MS;
+  const remainingDays = ((100 - targetPercent) / 100) * durationDays;
+  return { targetPercent, durationDays, remainingDays };
 }
 
-/** 三个窗口的节奏快照；5 小时窗口在月度低于应到时标为无限制。 */
+/**
+ * 以月度为准的三窗口快照：
+ * - 月度时间应到 T 是唯一标准；月度差 = max(0, T - 已用)；
+ * - 5 小时还需 = 月度差 / 20%，每周还需 = 月度差 / 50%；
+ * - 进度条目标刻度 = 已用 + 还需（封顶 100），所以月度到 T 时三根条一起到刻度；
+ * - 月度过量（已用 > T）后，5 小时 / 每周不再设标准；
+ * - 日均只描述「月度差按剩余天数摊」。
+ */
 function computePace(periods, nowMs) {
-  const windows = {};
-  if (periods && typeof periods === "object") {
-    for (const key of PERIOD_KEYS) {
-      const pace = computeWindowPace(key, periods[key], nowMs);
-      if (pace !== null) windows[key] = pace;
+  const result = {
+    at: nowMs,
+    over: false,
+    atTarget: false,
+    targetPercent: null,
+    gapPercent: null,
+    dailyAveragePercent: null,
+    dailyNormalPercent: null,
+    factor: null,
+    windows: {},
+  };
+  const monthly = periods && typeof periods === "object" ? periods.monthly : null;
+  const monthlyTarget = monthlyTargetAt(monthly, nowMs);
+  if (!monthlyTarget) return result;
+
+  const used = monthly.percent;
+  const target = monthlyTarget.targetPercent;
+  const over = used > target;
+  const atTarget = used >= target;
+  const gap = Math.max(0, target - used);
+  result.targetPercent = target;
+  result.over = over;
+  result.atTarget = atTarget;
+  result.gapPercent = gap;
+  result.dailyNormalPercent = 100 / monthlyTarget.durationDays;
+  result.windows.monthly = {
+    targetPercent: target,
+    state: over ? "over" : "under",
+    deltaPercent: used - target,
+  };
+  if (over) return result;
+
+  if (gap > 0 && target < 100 && monthlyTarget.remainingDays > 0) {
+    const dailyAverage = Math.min(100, gap / monthlyTarget.remainingDays);
+    result.dailyAveragePercent = dailyAverage;
+    if (result.dailyNormalPercent > 0) {
+      result.factor = dailyAverage / result.dailyNormalPercent;
     }
   }
-  const monthly = windows.monthly;
-  const rolling = windows.rolling;
-  const monthlyPeriod = periods && typeof periods === "object" ? periods.monthly : null;
-  const monthlyUnder =
-    monthly !== void 0 &&
-    monthlyPeriod !== null &&
-    monthlyPeriod !== void 0 &&
-    typeof monthlyPeriod.percent === "number" &&
-    monthlyPeriod.percent < monthly.targetPercent;
 
-  if (rolling !== void 0) {
-    const rollingPercent = periods.rolling.percent;
-    if (rollingPercent >= 100) {
-      rolling.state = "over";
-      rolling.unlimited = false;
-    } else if (monthlyUnder) {
-      if (rollingPercent >= ROLLING_CAP_WARN_PERCENT) {
-        rolling.state = "cap";
-        rolling.unlimited = false;
-      } else {
-        rolling.state = "unlimited";
-        rolling.unlimited = true;
-      }
+  for (const key of ["weekly", "rolling"]) {
+    const period = periods[key];
+    if (!period || typeof period.percent !== "number" || !Number.isFinite(period.percent)) {
+      continue;
     }
+    const share = key === "weekly" ? 0.5 : 0.2;
+    const targetTotal = gap > 0 ? Math.min(100, gap / share) : period.percent;
+    const need = Math.max(0, targetTotal - period.percent);
+    result.windows[key] = {
+      targetPercent: targetTotal,
+      needPercent: need,
+      state: period.percent > targetTotal ? "over" : "under",
+      deltaPercent: period.percent - targetTotal,
+    };
   }
 
-  return { at: nowMs, windows };
+  return result;
 }
 
 async function collectUsage(ctx, config) {
@@ -367,6 +375,6 @@ export const _internals = {
   resolveConfig,
   sendJson,
   subtractMonthUtc,
-  computeWindowPace,
+  monthlyTargetAt,
   computePace,
 };

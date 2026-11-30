@@ -3,9 +3,9 @@
  *
  * 并入 Harness 官方输入框下方的底栏状态行(`conversation.composer.dock`),
  * 以最小 order 排在最左,和官方「会话统计 / Token 用量 / 上下文」药丸并排。
- * 药丸只显示 5 小时窗口的已用百分比,颜色按「套餐时间应到位置」判断;
- * 点击药丸展开的官方 StatDialog 风格详情浮层展示全部窗口的已用 / 应到 /
- * 剩余 / 重置时间与每日应花比例,可手动刷新,也可打开 OpenCode Console。
+ * 药丸只显示 5 小时窗口的已用百分比,颜色按「月度时间应到」判断;
+ * 点击药丸展开的官方 StatDialog 风格详情浮层展示全部窗口的已用 / 月度标准 /
+ * 剩余 / 重置时间与日均,可手动刷新,也可打开 OpenCode Console。
  *
  * 数据来自同源 GET /opencode-quota/stats(Host 半缓存),每 60 秒刷新,
  * 页面重新可见时立即刷新。视觉上复制官方药丸与统计弹层的结构与 token,
@@ -45,24 +45,31 @@ window.__ModuleLoader__.load({
       updated: "更新于",
       loading: "正在读取 OpenCode 额度…",
       unavailable: "OpenCode 额度读取失败",
-      retry: "点击重试",
+      retry: "请点下方刷新",
       notConfigured: "未配置 OPENCODE_GO_API_KEY",
       refresh: "刷新",
       console: "OpenCode Console",
       close: "关闭",
       target: "时间应到 {n}%",
-      perDay: "每天应花 {n}%",
+      targetSub: "应到 {n}%",
+      needMore: "还需 {n}%",
+      overSub: "已超 {n}%",
+      atTargetSub: "已到月度应到",
+      targetTotal: "目标 {n}%",
+      dailyPlan: "日均 {n}% · 正常的 {f}%",
       timeLeft: "还剩 {n}",
       hoursMinutes: "{h} 小时 {m} 分",
       minutesOnly: "{m} 分钟",
       deltaBelow: "比时间进度慢 {n} 个百分点",
       deltaAbove: "比时间进度快 {n} 个百分点",
       deltaEven: "与时间进度持平",
-      unlimited: "无限制",
-      capNear: "接近上限",
-      capHint: "5 小时窗口最多使用月度额度的 20%",
-      unlimitedHint: "「无限制」是节奏提示：月度未超时间应到时不按 5 小时时间线提示；5 小时窗口本身仍有 20% 月额度上限。",
-      legend: "已用/剩余是各窗口自己的额度（5小时=月度的20%，每周=50%）；应到是时间进度。",
+      deltaSubBelow: "比月度标准低 {n} 个百分点",
+      deltaSubAbove: "比月度标准高 {n} 个百分点",
+      deltaSubEven: "与月度标准持平",
+      overMonthly: "月度过量，不设日均",
+      atTarget: "已到时间应到，不设日均",
+      noSubTarget: "月度过量，不设标准",
+      legend: "月度差 = 时间应到 − 月度已用；5 小时应到 = 月度差 / 20%，每周应到 = 月度差 / 50%；进度条刻度 = 应到；还需 = 应到 − 已用。月度到应到时三根条到刻度。月度过量后不再设标准。绿色=未超过，橙色=超过。",
     };
     const en = {
       label: "OpenCode Go quota",
@@ -75,24 +82,31 @@ window.__ModuleLoader__.load({
       updated: "Updated",
       loading: "Reading OpenCode quota…",
       unavailable: "OpenCode quota unavailable",
-      retry: "Click to retry",
+      retry: "Use Refresh below.",
       notConfigured: "OPENCODE_GO_API_KEY is not configured",
       refresh: "Refresh",
       console: "OpenCode Console",
       close: "Close",
       target: "Time target {n}%",
-      perDay: "Daily budget {n}%",
+      targetSub: "Target {n}%",
+      needMore: "Need {n}% more",
+      overSub: "{n}% over",
+      atTargetSub: "Monthly target reached",
+      targetTotal: "Target {n}%",
+      dailyPlan: "Daily {n}% · {f}% of normal",
       timeLeft: "{n} left",
       hoursMinutes: "{h}h {m}m",
       minutesOnly: "{m}m",
       deltaBelow: "{n} pts behind schedule",
       deltaAbove: "{n} pts ahead of schedule",
       deltaEven: "On schedule",
-      unlimited: "Unlimited",
-      capNear: "Near cap",
-      capHint: "The 5-hour window is capped at 20% of the monthly allowance.",
-      unlimitedHint: "\"Unlimited\" is a pace hint: when monthly usage is below the time target, the 5-hour window is not flagged by its time line. The 20% monthly cap still applies.",
-      legend: "Used / remaining are each window's own quota (5h = 20% of monthly, weekly = 50%); target is time elapsed.",
+      deltaSubBelow: "{n} pts below monthly standard",
+      deltaSubAbove: "{n} pts above monthly standard",
+      deltaSubEven: "At monthly standard",
+      overMonthly: "Monthly usage is over target; daily not set",
+      atTarget: "Time target reached; daily not set",
+      noSubTarget: "Monthly usage is over target; no 5-hour / weekly standard",
+      legend: "Monthly gap = time target - monthly used; 5-hour target = gap / 20%, weekly target = gap / 50%; tick = target; need = target - used. When the monthly target is reached, all three bars are at their ticks. Once monthly is over target, the sub-windows have no standard. Green = not over, orange = over.",
     };
 
     // 官方 StatsPills 药丸 + StatDialog 弹层的同等样式,类名前缀改为 ocq_。
@@ -119,8 +133,6 @@ window.__ModuleLoader__.load({
       ".ocq_rowUsed{font-variant-numeric:tabular-nums;flex:none}",
       ".ocq_rowTarget{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;flex:none}",
       ".ocq_rowRemaining{color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;flex:none}",
-      ".ocq_badge{color:var(--dsw-alias-state-success-primary);background:var(--dsw-alias-bg-layer-2);border:.5px solid var(--dsw-alias-border-l1);border-radius:999px;padding:0 5px;font-size:11px;line-height:15px;font-weight:400;flex:none}",
-      ".ocq_badgeCap{color:var(--dsw-alias-state-warn-primary)}",
       ".ocq_rowMeta{color:var(--dsw-alias-label-tertiary);align-items:center;gap:4px 8px;margin-top:2px;display:flex;flex-wrap:wrap;font-variant-numeric:tabular-nums}",
       ".ocq_delta{font-variant-numeric:tabular-nums}",
       ".ocq_rowReset{color:var(--dsw-alias-label-tertiary);margin-top:2px;font-variant-numeric:tabular-nums}",
@@ -128,7 +140,6 @@ window.__ModuleLoader__.load({
       ".ocq_bar{position:absolute;left:0;right:0;top:4px;height:4px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);overflow:hidden}",
       ".ocq_barFill{height:100%;border-radius:999px;min-width:2px}",
       ".ocq_barTick{background:var(--dsw-alias-label-secondary);opacity:.6;border-radius:1px;width:2px;height:6px;position:absolute;top:0;transform:translateX(-50%)}",
-      ".ocq_note{color:var(--dsw-alias-label-tertiary);margin-top:10px;font-size:11px;line-height:15px}",
       ".ocq_message{color:var(--dsw-alias-label-tertiary);padding:4px 0}",
       ".ocq_footer{border-top:.5px solid var(--dsw-alias-border-l2);margin-top:12px;padding-top:8px;align-items:center;gap:12px;display:flex;justify-content:space-between}",
       ".ocq_action{color:var(--dsw-alias-label-secondary);background:0 0;border:none;border-radius:var(--dsw-radius-sm);cursor:pointer;font:inherit;padding:1px 6px;text-decoration:none;display:inline-flex;align-items:center;gap:4px}",
@@ -156,15 +167,19 @@ window.__ModuleLoader__.load({
       );
 
     function stateColor(state) {
-      if (state === "under" || state === "unlimited") return "var(--dsw-alias-state-success-primary)";
-      if (state === "near" || state === "cap") return "var(--dsw-alias-state-warn-primary)";
-      if (state === "over") return "var(--dsw-alias-state-error-primary)";
+      if (state === "over") return "var(--dsw-alias-state-warn-primary)";
+      if (state === "under") return "var(--dsw-alias-state-success-primary)";
       return "var(--dsw-alias-label-tertiary)";
     }
 
     function formatTarget(t, pace) {
       if (!pace) return "";
       return t("target").replace("{n}", String(Math.round(pace.targetPercent)));
+    }
+
+    function formatStandard(t, pace) {
+      if (!pace) return "";
+      return t("targetSub").replace("{n}", String(Math.round(pace.targetPercent)));
     }
 
     function formatRemaining(t, value) {
@@ -181,29 +196,45 @@ window.__ModuleLoader__.load({
         : t("minutesOnly").replace("{m}", String(minutes));
     }
 
-    function formatDaily(t, key, pace, period) {
-      if (!pace) return "";
+    function formatDaily(t, key, period, rootPace) {
       if (key === "rolling") {
         const left = formatRemaining(t, period && period.resetsAt);
         return left === "" ? "" : t("timeLeft").replace("{n}", left);
       }
-      if (typeof pace.dailyPercent !== "number" || !Number.isFinite(pace.dailyPercent)) return "";
-      return t("perDay").replace("{n}", pace.dailyPercent.toFixed(1));
+      if (key !== "monthly" || !rootPace) return "";
+      if (rootPace.over) return t("overMonthly");
+      if (rootPace.atTarget) return t("atTarget");
+      if (
+        typeof rootPace.dailyAveragePercent !== "number" ||
+        !Number.isFinite(rootPace.dailyAveragePercent) ||
+        typeof rootPace.factor !== "number" ||
+        !Number.isFinite(rootPace.factor)
+      ) {
+        return "";
+      }
+      return t("dailyPlan")
+        .replace("{n}", rootPace.dailyAveragePercent.toFixed(1))
+        .replace("{f}", String(Math.round(rootPace.factor * 100)));
     }
 
-    function formatDelta(t, pace) {
-      if (!pace || pace.state === "unlimited" || pace.state === "cap") return "";
+    function formatDelta(t, key, pace) {
+      if (!pace || typeof pace.deltaPercent !== "number" || !Number.isFinite(pace.deltaPercent)) {
+        return "";
+      }
       const magnitude = Math.abs(pace.deltaPercent);
-      if (magnitude < 0.05) return t("deltaEven");
-      // near 状态用一位小数，避免 4.6 被取整成 5 后看起来已经越过红线。
-      const value =
-        pace.state === "near" || magnitude < 1
-          ? magnitude.toFixed(1)
-          : String(Math.round(magnitude));
-      return (pace.deltaPercent > 0 ? t("deltaAbove") : t("deltaBelow")).replace(
-        "{n}",
-        value,
-      );
+      if (magnitude < 0.05) {
+        return key === "monthly" ? t("deltaEven") : t("deltaSubEven");
+      }
+      const value = magnitude < 1 ? magnitude.toFixed(1) : String(Math.round(magnitude));
+      const template =
+        key === "monthly"
+          ? pace.deltaPercent > 0
+            ? t("deltaAbove")
+            : t("deltaBelow")
+          : pace.deltaPercent > 0
+            ? t("deltaSubAbove")
+            : t("deltaSubBelow");
+      return template.replace("{n}", value);
     }
 
     function formatReset(value) {
@@ -234,11 +265,13 @@ window.__ModuleLoader__.load({
         if (!period) continue;
         parts.push(`${t(key)} ${t("used")} ${period.percent}%`);
       }
-      const rollingPace = pace && pace.windows ? pace.windows.rolling ?? null : null;
-      if (rollingPace) {
-        parts.push(formatTarget(t, rollingPace));
-        if (rollingPace.state === "unlimited") parts.push(t("unlimited"));
-        else if (rollingPace.state === "cap") parts.push(t("capNear"));
+      if (pace) {
+        if (pace.over) {
+          parts.push(t("noSubTarget"));
+        } else {
+          const rollingPace = pace.windows ? pace.windows.rolling ?? null : null;
+          if (rollingPace) parts.push(formatStandard(t, rollingPace));
+        }
       }
       return parts.join("  ·  ");
     }
@@ -359,11 +392,14 @@ window.__ModuleLoader__.load({
         snapshot && snapshot.ok === true && snapshot.pace && typeof snapshot.pace === "object"
           ? snapshot.pace
           : null;
+      const monthlyPace = pace && pace.windows ? pace.windows.monthly ?? null : null;
       const rollingPace = pace && pace.windows ? pace.windows.rolling ?? null : null;
-      const showUnlimitedNote =
-        pace && pace.windows
-          ? PERIOD_KEYS.some((key) => pace.windows[key]?.state === "unlimited")
-          : false;
+      const pillState =
+        monthlyPace?.state === "over" || rollingPace?.state === "over"
+          ? "over"
+          : monthlyPace || rollingPace
+            ? "under"
+            : null;
       const ready = periods !== null;
       const notConfigured =
         snapshot !== null && snapshot.ok === false && snapshot.code === "credential_not_configured";
@@ -389,7 +425,7 @@ window.__ModuleLoader__.load({
               React.Fragment,
               { key },
               h("span", null, t(key)),
-              h("span", { style: { color: stateColor(rollingPace?.state) } }, ` ${period.percent}%`),
+              h("span", { style: { color: stateColor(pillState) } }, ` ${period.percent}%`),
             ),
           );
         }
@@ -415,21 +451,39 @@ window.__ModuleLoader__.load({
             const windowPace = pace && pace.windows ? pace.windows[key] ?? null : null;
             const color = stateColor(windowPace && windowPace.state);
             const reset = formatReset(period.resetsAt);
-            const target = formatTarget(t, windowPace);
-            const daily = formatDaily(t, key, windowPace, period);
-            const delta = formatDelta(t, windowPace);
-            const remaining =
+            const target =
+              windowPace === null
+                ? ""
+                : key === "monthly"
+                  ? formatTarget(t, windowPace)
+                  : formatStandard(t, windowPace);
+            const daily = formatDaily(t, key, period, pace);
+            const delta = key === "monthly" ? formatDelta(t, key, windowPace) : "";
+            const noSubTarget = key !== "monthly" && pace?.over === true && windowPace === null;
+            const subNote =
+              key === "monthly" || windowPace === null
+                ? ""
+                : windowPace.state === "over"
+                  ? t("overSub").replace(
+                      "{n}",
+                      String(Math.round(Math.abs(windowPace.deltaPercent))),
+                    )
+                  : pace?.atTarget
+                    ? t("atTargetSub")
+                    : typeof windowPace.needPercent === "number" &&
+                        windowPace.needPercent > 0.05
+                      ? t("needMore").replace(
+                          "{n}",
+                          String(Math.round(windowPace.needPercent)),
+                        )
+                      : "";
+            const rawRemaining =
               typeof period.remainingPercent === "number"
                 ? period.remainingPercent
                 : 100 - period.percent;
-            const badge =
-              windowPace && windowPace.state === "unlimited"
-                ? t("unlimited")
-                : windowPace && windowPace.state === "cap"
-                  ? t("capNear")
-                  : "";
-            const badgeTitle =
-              windowPace && windowPace.state === "cap" ? t("capHint") : t("unlimitedHint");
+            const remaining = Number.isFinite(rawRemaining)
+              ? Math.max(0, Math.min(100, rawRemaining))
+              : null;
             rows.push(
               h(
                 "div",
@@ -438,17 +492,6 @@ window.__ModuleLoader__.load({
                   "div",
                   { className: "ocq_rowHead" },
                   h("span", { className: "ocq_rowName" }, t(key)),
-                  badge !== ""
-                    ? h(
-                        "span",
-                        {
-                          className:
-                            "ocq_badge" + (windowPace.state === "cap" ? " ocq_badgeCap" : ""),
-                          title: badgeTitle,
-                        },
-                        badge,
-                      )
-                    : null,
                   h(
                     "span",
                     { className: "ocq_rowUsed", style: { color } },
@@ -457,11 +500,13 @@ window.__ModuleLoader__.load({
                   target !== ""
                     ? h("span", { className: "ocq_rowTarget" }, target)
                     : null,
-                  h(
-                    "span",
-                    { className: "ocq_rowRemaining" },
-                    `${t("remaining")} ${remaining}%`,
-                  ),
+                  remaining !== null
+                    ? h(
+                        "span",
+                        { className: "ocq_rowRemaining" },
+                        `${t("remaining")} ${Math.round(remaining)}%`,
+                      )
+                    : null,
                 ),
                 h(
                   "div",
@@ -483,11 +528,17 @@ window.__ModuleLoader__.load({
                         style: {
                           left: `${Math.max(0, Math.min(100, windowPace.targetPercent))}%`,
                         },
-                        title: target,
+                        title:
+                          key === "monthly"
+                            ? target
+                            : t("targetTotal").replace(
+                                "{n}",
+                                String(Math.round(windowPace.targetPercent)),
+                              ),
                       })
                     : null,
                 ),
-                daily !== "" || delta !== ""
+                daily !== "" || delta !== "" || subNote !== "" || noSubTarget
                   ? h(
                       "div",
                       { className: "ocq_rowMeta" },
@@ -495,6 +546,8 @@ window.__ModuleLoader__.load({
                       delta !== ""
                         ? h("span", { className: "ocq_delta", style: { color } }, delta)
                         : null,
+                      subNote !== "" ? h("span", { style: { color } }, subNote) : null,
+                      noSubTarget ? h("span", null, t("noSubTarget")) : null,
                     )
                   : null,
                 reset !== "" ? h("div", { className: "ocq_rowReset" }, `${t("resets")} ${reset}`) : null,
@@ -524,9 +577,6 @@ window.__ModuleLoader__.load({
           h("div", { className: "ocq_rule" }),
           h("div", { className: "ocq_legend" }, t("legend")),
           ...rows,
-          showUnlimitedNote
-            ? h("div", { className: "ocq_note" }, t("unlimitedHint"))
-            : null,
           h(
             "div",
             { className: "ocq_footer" },
